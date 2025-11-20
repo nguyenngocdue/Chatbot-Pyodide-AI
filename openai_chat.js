@@ -31,6 +31,18 @@
 //    - GET /v1/threads/{id}/runs/{id}: Check run status
 //    - GET /v1/threads/{id}/messages: Get messages from assistant
 
+import { 
+  uploadToOpenAI, 
+  createVectorStore, 
+  createOrGetAssistant, 
+  createThread,
+  sendMessageToThread,
+  runAssistant,
+  waitForRun,
+  getThreadMessages,
+  sendChatCompletion
+} from './openai_api.js';
+
 window.addEventListener('DOMContentLoaded', function(){
 console.log('openai_chat.js starting...');
 
@@ -215,197 +227,6 @@ txt
 }
 
 // ============================================================
-// OPENAI FILE API
-// ============================================================
-
-// Upload Excel file to OpenAI → returns File ID (file-xxx)
-async function uploadToOpenAI(buffer, filename, key){
-  try{
-    const formData = new FormData();
-    const blob = new Blob([buffer], {type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
-    formData.append('file', blob, filename);
-    formData.append('purpose', 'assistants');
-    
-    const resp = await fetch('https://api.openai.com/v1/files', {
-      method: 'POST',
-      headers: {'Authorization': 'Bearer ' + key},
-      body: formData
-    });
-    
-    if(!resp.ok) throw new Error('Upload failed: ' + resp.status);
-    const data = await resp.json();
-    return data;
-  }catch(err){
-    throw new Error('OpenAI upload error: ' + String(err));
-  }
-}
-
-// ============================================================
-// OPENAI ASSISTANTS API - VECTOR STORE & ASSISTANT
-// ============================================================
-
-// Create Vector Store with File ID → returns Vector Store ID (vs-xxx)
-async function createVectorStore(key, fileId){
-  try{
-    const resp = await fetch('https://api.openai.com/v1/vector_stores', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      },
-      body: JSON.stringify({
-        name: 'Excel Data Store',
-        file_ids: [fileId]
-      })
-    });
-    if(!resp.ok){
-      const errText = await resp.text();
-      throw new Error('Create vector store failed: ' + resp.status + ' ' + errText);
-    }
-    return await resp.json();
-  }catch(err){
-    throw new Error('Vector store error: ' + String(err));
-  }
-}
-
-// Create Assistant with file_search tool + Vector Store ID
-async function createOrGetAssistant(key, vectorStoreId){
-  try{
-    const resp = await fetch('https://api.openai.com/v1/assistants', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      },
-      body: JSON.stringify({
-        name: 'Excel Assistant',
-        instructions: 'You are a helpful assistant that can read and analyze Excel files. Lists with entries when listing data.',
-        model: 'gpt-4.1',
-        tools: [{type: 'file_search'}],
-        tool_resources: {
-          file_search: {
-            vector_store_ids: [vectorStoreId]
-          }
-        }
-      })
-    });
-    if(!resp.ok){
-      const errText = await resp.text();
-      throw new Error('Create assistant failed: ' + resp.status + ' ' + errText);
-    }
-    return await resp.json();
-  }catch(err){
-    throw new Error('Assistant error: ' + String(err));
-  }
-}
-
-// ============================================================
-// OPENAI ASSISTANTS API - THREAD & MESSAGING
-// ============================================================
-
-// Create Thread (conversation)
-async function createThread(key){
-  try{
-    const resp = await fetch('https://api.openai.com/v1/threads', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      },
-      body: JSON.stringify({})
-    });
-    if(!resp.ok) throw new Error('Create thread failed: ' + resp.status);
-    return await resp.json();
-  }catch(err){
-    throw new Error('Thread creation error: ' + String(err));
-  }
-}
-
-// Send message to Thread
-async function sendMessageToThread(key, threadId, content){
-  try{
-    const resp = await fetch(`https://api.openai.com/v1/threads/${threadId}/messages`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      },
-      body: JSON.stringify({
-        role: 'user',
-        content: content
-      })
-    });
-    if(!resp.ok) throw new Error('Send message failed: ' + resp.status);
-    return await resp.json();
-  }catch(err){
-    throw new Error('Message send error: ' + String(err));
-  }
-}
-
-// Run Assistant to process message in Thread
-async function runAssistant(key, threadId, assistantId){
-  try{
-    const resp = await fetch(`https://api.openai.com/v1/threads/${threadId}/runs`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      },
-      body: JSON.stringify({
-        assistant_id: assistantId
-      })
-    });
-    if(!resp.ok) throw new Error('Run assistant failed: ' + resp.status);
-    return await resp.json();
-  }catch(err){
-    throw new Error('Run error: ' + String(err));
-  }
-}
-
-// Wait for Run to complete (polling every second)
-async function waitForRun(key, threadId, runId){
-  let attempts = 0;
-  while(attempts < 60){
-    const resp = await fetch(`https://api.openai.com/v1/threads/${threadId}/runs/${runId}`, {
-      headers: {
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      }
-    });
-    if(!resp.ok) throw new Error('Get run status failed: ' + resp.status);
-    const run = await resp.json();
-    if(run.status === 'completed') return run;
-    if(run.status === 'failed' || run.status === 'cancelled' || run.status === 'expired'){
-      throw new Error('Run failed with status: ' + run.status);
-    }
-    await new Promise(r => setTimeout(r, 1000));
-    attempts++;
-  }
-  throw new Error('Run timeout');
-}
-
-// Get all messages in Thread
-async function getThreadMessages(key, threadId){
-  try{
-    const resp = await fetch(`https://api.openai.com/v1/threads/${threadId}/messages`, {
-      headers: {
-        'Authorization': 'Bearer ' + key,
-        'OpenAI-Beta': 'assistants=v2'
-      }
-    });
-    if(!resp.ok) throw new Error('Get messages failed: ' + resp.status);
-    return await resp.json();
-  }catch(err){
-    throw new Error('Get messages error: ' + String(err));
-  }
-}
-
-// ============================================================
 // MAIN: HANDLE WHEN USER SENDS MESSAGE
 // ============================================================
 async function sendMessage(){
@@ -563,22 +384,10 @@ async function sendMessage(){
   // Filter out system messages (status messages) - only send user/assistant messages
   const apiMessages = messages.filter(m => m.role === 'user' || m.role === 'assistant');
   console.log('Filtered messages:', apiMessages.length, 'of', messages.length);
-  const payload = { model, messages: apiMessages };
 
   try{
     console.log('Sending request to OpenAI...');
-    const resp = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'Content-Type':'application/json', 'Authorization': 'Bearer ' + key },
-      body: JSON.stringify(payload)
-    });
-    console.log('Response status:', resp.status);
-    if(!resp.ok){
-      const errText = await resp.text();
-      console.error('OpenAI error:', errText);
-      throw new Error('OpenAI error ' + resp.status + ': ' + errText);
-    }
-    const data = await resp.json();
+    const data = await sendChatCompletion(key, model, apiMessages);
     console.log('Response data:', data);
     const assistant = data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content ? data.choices[0].message.content : JSON.stringify(data);
     messages.push({role:'assistant', content: assistant});
